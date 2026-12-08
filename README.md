@@ -32,10 +32,10 @@ Repeated approval: blocked
 
 ## npm release candidate
 
-Once published, install the release candidate in your project and verify its CLI and packaged demo:
+The release candidate is available from its GitHub tag. Install it in your project and verify its CLI and packaged demo:
 
 ```sh
-npm install trigger-mcp-proxy@0.3.0-rc.2
+npm install https://github.com/mowdmd/trigger-protocol/archive/refs/tags/trigger-mcp-proxy-v0.3.0-rc.2.tar.gz
 npx trigger-mcp-proxy --help
 npm --prefix node_modules/trigger-mcp-proxy run demo
 ```
