@@ -9,7 +9,7 @@ From the source repository, use a private POSIX terminal with Node.js 18+ and Py
 ```sh
 git clone https://github.com/mowdmd/trigger-protocol.git
 cd trigger-protocol
-git checkout trigger-mcp-proxy-v0.3.0-rc.1
+git checkout trigger-mcp-proxy-v0.3.0-rc.2
 npm ci
 npm run demo:human
 ```
@@ -35,7 +35,7 @@ Repeated approval: blocked
 Once published, install the release candidate in your project and verify its CLI and packaged demo:
 
 ```sh
-npm install trigger-mcp-proxy@0.3.0-rc.1
+npm install trigger-mcp-proxy@0.3.0-rc.2
 npx trigger-mcp-proxy --help
 npm --prefix node_modules/trigger-mcp-proxy run demo
 ```

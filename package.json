@@ -1,6 +1,6 @@
 {
   "name": "trigger-mcp-proxy",
-  "version": "0.3.0-rc.1",
+  "version": "0.3.0-rc.2",
   "description": "A stdio MCP proxy with schema validation and optional local trust enforcement.",
   "type": "module",
   "bin": {

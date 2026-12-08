@@ -74,4 +74,4 @@ jobs:
       - name: Publish verified tarball with npm trusted publishing
         env:
           DIST_TAG: ${{ needs.package.outputs.dist-tag }}
-        run: npm publish release/*.tgz --access public --tag "$DIST_TAG" --ignore-scripts
+        run: npm publish ./release/*.tgz --access public --tag "$DIST_TAG" --ignore-scripts
