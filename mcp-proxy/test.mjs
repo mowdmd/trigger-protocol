@@ -34,7 +34,7 @@ let stderr = "";
 child.stdout.on("data", chunk => { stdout += chunk; });
 child.stderr.on("data", chunk => { stderr += chunk; });
 
-child.stdin.write(JSON.stringify({
+child.stdin.end(JSON.stringify({
   jsonrpc: "2.0",
   id: 1,
   method: "tools/call",
@@ -43,8 +43,7 @@ child.stdin.write(JSON.stringify({
 
 const exitCode = await new Promise((resolve, reject) => {
   child.once("error", reject);
-  child.once("exit", code => resolve(code));
-  setTimeout(() => child.stdin.end(), 100);
+  child.once("close", code => resolve(code));
 });
 
 assert.equal(exitCode, 0, stderr);
@@ -72,7 +71,7 @@ async function runGate(receiptPath, request) {
 
   const exitCode = await new Promise((resolve, reject) => {
     child.once("error", reject);
-    child.once("exit", code => resolve(code));
+    child.once("close", code => resolve(code));
   });
   return { exitCode, out, err };
 }

@@ -2,6 +2,11 @@
 
 A schema-validated stdio middleware that inserts a Trigger Protocol authorization boundary between an existing MCP client/agent and MCP server.
 
+
+For new deployments, use [execution profile v1](../protocol/execution-profile.md)
+with `--mode enforce`. Run `npm run demo` from the checkout to try the complete
+signed approval flow. This guide covers the original `observe` and `gate` modes.
+
 ## Install / run
 
 Once published:

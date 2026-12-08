@@ -2,6 +2,12 @@
 
 Trigger Protocol assumes AI systems and execution environments can fail. This document describes the main protocol-level failure modes and the boundary the protocol can enforce. It does not claim to secure the surrounding identity, execution, or governance infrastructure.
 
+The [execution profile](protocol/execution-profile.md) binds the authorization
+to the configured resource, policy revision, and invocation digest before
+claiming it. The operator must authenticate the execution target and control
+the upstream connection. A local replay directory covers processes sharing the
+same filesystem on one host.
+
 ## Confused authority
 An agent interprets a recommendation as permission.
 

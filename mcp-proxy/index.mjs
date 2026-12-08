@@ -1,7 +1,10 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { beginReview } from "./operator-review.mjs";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { createExecutionGate, EXECUTION_PROFILE } from "../protocol/execution-gate.mjs";
 import { canonicalJsonSha256 } from "../protocol/canonical-json.mjs";
 
 import { parseJson, readJson } from '../protocol/strict-json.mjs';
@@ -9,6 +12,7 @@ import { validateReceipt, checkValidity } from '../protocol/validation.mjs';
 import { verifyReceipt } from '../protocol/receipt-signature.mjs';
 import { checkTrust, consumeReceipt } from './trust.mjs';
 
+const CONTROL_METHODS = new Set(["initialize", "ping", "notifications/initialized", "tools/list"]);
 const NS = "https://trigger-protocol.org/ns/mcp-proxy";
 
 function usage() {
@@ -17,12 +21,17 @@ Usage:
   npx trigger-mcp-proxy -- <mcp-server-command> [args...]
 
 Options:
-  --mode observe|gate     observe is transparent (default); gate enforces receipts
+  --mode observe|gate|enforce  observe is transparent (default); gate is legacy
+  --human-trigger          Require a live operator choice on the controlling terminal (local replay store)
+  --reload-receipt       Accept operator-published replacement receipts in enforce mode
+  --resource <id>        Execution target for enforce mode
+  --policy-version <id>  Current policy revision for enforce mode
   --receipt <file>        Trigger Receipt JSON used by --mode gate
   --public-key <file>    Trusted Ed25519 public key for receipt signature verification
   --require-signature     Require and verify the receipt's Ed25519 signature
   --key-id <id>           Expected ID of the configured public key
   --trust-state <file>    Reload local decision/authority/revocation snapshot per call
+  --ledger-host <alias>   Shared SSH ledger for enforce mode
   --replay-dir <dir>      Existing shared local directory for durable single-use claims
   --help                  Show this help
 
@@ -46,9 +55,11 @@ function parseArgs(argv) {
     if (arg === "--help" || arg === "-h") return { help: true };
     if (arg === "--mode") {
       mode = argv[++i];
-      if (!["observe", "gate"].includes(mode)) throw new Error("--mode must be observe or gate");
+      if (!["observe", "gate", "enforce"].includes(mode)) throw new Error("--mode must be observe, gate or enforce");
       continue;
     }
+    if (arg === "--human-trigger") { extra.humanTrigger = true; continue; }
+    if (arg === "--reload-receipt") { extra.reloadReceipt = true; continue; }
     if (arg === "--receipt") {
       receiptPath = argv[++i];
       if (!receiptPath) throw new Error("--receipt requires a file");
@@ -59,7 +70,7 @@ function parseArgs(argv) {
       if (!publicKeyPath) throw new Error("--public-key requires a file");
       continue;
     }
-    if (["--key-id", "--trust-state", "--replay-dir"].includes(arg)) {
+    if (["--key-id", "--trust-state", "--replay-dir", "--ledger-host", "--resource", "--policy-version"].includes(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) throw new Error(`${arg} requires a value`);
       extra[arg.slice(2)] = value;
@@ -85,7 +96,22 @@ function parseArgs(argv) {
   }
 
   if (Boolean(publicKeyPath) !== Boolean(extra['key-id'])) throw new Error('--public-key and --key-id must be configured together');
-  if ((extra['trust-state'] || extra['replay-dir']) && (mode !== 'gate' || !requireSignature)) {
+  const ledger = extra['ledger-host'];
+  if (ledger && (mode !== 'enforce' || extra['replay-dir'] || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(ledger))) {
+    throw new Error('--ledger-host requires enforce mode, an SSH host alias and no --replay-dir');
+  }
+  if (mode === 'enforce' && (!receiptPath || !requireSignature ||
+      !extra['trust-state'] || (!extra['replay-dir'] && !ledger) || !extra.resource || !extra['policy-version'])) {
+    throw new Error('enforce requires --receipt, --require-signature, --trust-state, a replay store, --resource and --policy-version');
+  }
+  if (extra.humanTrigger && (mode !== 'enforce' || !extra['replay-dir'])) {
+    throw new Error('--human-trigger requires enforce mode and a local --replay-dir');
+  }
+  if (extra.reloadReceipt && mode !== 'enforce') throw new Error('--reload-receipt requires enforce mode');
+  if (mode !== 'enforce' && (extra.resource || extra['policy-version'])) {
+    throw new Error('--resource and --policy-version require enforce mode');
+  }
+  if ((extra['trust-state'] || extra['replay-dir']) && (mode === 'observe' || !requireSignature)) {
     throw new Error('--trust-state and --replay-dir require gate mode and --require-signature');
   }
   return { mode, receiptPath, publicKeyPath, requireSignature, command, ...extra };
@@ -105,7 +131,7 @@ function loadReceipt(path, options) {
 }
 
 function receiptAllows(receipt, toolName, args) {
-  if (!receipt) return false;
+  if (!receipt || receipt.extensions?.[EXECUTION_PROFILE]?.human_trigger === true) return false;
   checkValidity(receipt);
   if (typeof toolName !== 'string' || !toolName || !args || typeof args !== 'object' || Array.isArray(args)) return false;
   if (receipt.action !== "mcp.tools/call") return false;
@@ -153,6 +179,42 @@ export async function run(argv) {
     ? loadReceipt(options.receiptPath, options)
     : null;
 
+  let activeReview; // A synchronous review stays reserved until the forwarding decision.
+  const authorize = options.mode === 'enforce' ? createExecutionGate({
+    action: 'mcp.tools/call',
+    resource: options.resource,
+    policyVersion: options['policy-version'],
+    keyId: options['key-id'],
+    readPublicKey: () => readFileSync(options.publicKeyPath),
+    checkTrust: (current, now) => checkTrust(current, options['trust-state'], options['key-id'], now, EXECUTION_PROFILE),
+    operatorChoice: options.humanTrigger ? (current, tool, args) => {
+      const review = { receipt: current.id, decision: current.decision_id, resource: current.resource,
+        policy: current.policy_version, tool, arguments: args, expires: current.expires_at };
+      const wait = Math.min(60_000, Date.parse(current.expires_at) - Date.now());
+      if (wait <= 0) throw new Error('receipt expired before review');
+      activeReview = beginReview(options['replay-dir'], current.resource, tool);
+      const helper = fileURLToPath(new URL('../bin/operator-choice.py', import.meta.url));
+      const result = spawnSync('python3', ['-I', helper], { input: JSON.stringify(review),
+        encoding: 'utf8', timeout: wait, killSignal: 'SIGKILL' });
+      const choice = !result.error && result.status === 0 ? result.stdout.trim() : 'defer';
+      activeReview.record(choice, { receipt: current.id, authority: current.authority_id,
+        decision: current.decision_id, invocation: current.extensions[EXECUTION_PROFILE].invocation_sha256 });
+      if (choice === 'execute' && JSON.stringify(readJson(options.receiptPath)) !== JSON.stringify(current)) {
+        throw new Error('receipt changed during review');
+      }
+      return choice;
+    } : undefined,
+    claim: current => {
+      if (!options['ledger-host']) return consumeReceipt(current, options['replay-dir']);
+      const request = { op: 'claim', authority: current.authority_id, receipt: current.id, nonce: current.nonce };
+      const result = spawnSync('ssh', ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', options['ledger-host']], {
+        input: JSON.stringify(request) + '\n', encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 65536
+      });
+      if (result.error || result.status !== 0) throw new Error('shared ledger rejected or unavailable');
+      return parseJson(result.stdout).ok === true;
+    }
+  }) : null;
+
   const child = spawn(options.command[0], options.command.slice(1), {
     stdio: ["pipe", "pipe", "inherit"],
     env: process.env
@@ -198,32 +260,67 @@ export async function run(argv) {
       return;
     }
     if (message.method !== "tools/call") {
+      if (authorize && !CONTROL_METHODS.has(message.method)) {
+        logEvent('blocked', { reason: 'method-outside-profile' });
+        if (validRequest && message.id !== undefined) {
+          process.stdout.write(jsonRpcError(message.id, -32601, 'Method outside execution profile'));
+        }
+        return;
+      }
       child.stdin.write(line + "\n");
       return;
     }
 
     const toolName = message.params?.name;
     const args = message.params?.arguments === undefined ? {} : message.params.arguments;
+    activeReview = undefined;
+    let current;
     let receiptOk = false;
     let reason = 'no-valid-trigger';
     try {
       // Re-read the receipt and key too: file revocation/rotation takes effect per call.
-      const current = loadReceipt(options.receiptPath, options);
+      current = authorize ? readJson(options.receiptPath) : loadReceipt(options.receiptPath, options);
       // A session is pinned to its initial authorization; updates require restart.
-      if (JSON.stringify(current) !== JSON.stringify(receipt)) throw new Error('receipt changed; restart required');
-      receiptOk = receiptAllows(current, toolName, args);
-      if (receiptOk && options['trust-state']) checkTrust(current, options['trust-state'], options['key-id']);
-      if (receiptOk && options['replay-dir']) consumeReceipt(current, options['replay-dir']);
-    } catch (error) { receiptOk = false; reason = error.message; }
+      if (!options.reloadReceipt && JSON.stringify(current) !== JSON.stringify(receipt)) throw new Error('receipt changed; restart required');
+      if (authorize) {
+        if (message.id == null || !object(message.params) || !object(args) ||
+            Object.keys(message.params).some(key => !['name', 'arguments'].includes(key)) ||
+            Object.keys(message).some(key => !['jsonrpc', 'method', 'id', 'params'].includes(key))) {
+          throw new Error('unsupported tool call shape');
+        }
+        authorize(current, toolName, args);
+        receiptOk = true;
+      } else {
+        receiptOk = receiptAllows(current, toolName, args);
+        if (receiptOk && options['trust-state']) checkTrust(current, options['trust-state'], options['key-id']);
+        if (receiptOk && options['replay-dir']) consumeReceipt(current, options['replay-dir']);
+      }
+    } catch (error) {
+      receiptOk = false;
+      reason = error.message;
+      if (activeReview) {
+        try { activeReview.stop(error); } catch (error) {
+          logEvent('operator-recovery-required', { reason: error.message });
+        }
+      }
+    }
     if (receiptOk) {
       logEvent("authorized", {
         protocol: receipt?.protocol ?? "trigger/0.2",
         request_id: message.id ?? null,
         tool: toolName,
-        receipt_id: receipt?.id ?? null,
+        receipt_id: current.id,
         authorization: "trigger-receipt"
       });
-      child.stdin.write(line + "\n");
+      const forwarded = authorize
+        ? JSON.stringify({ jsonrpc: '2.0', id: message.id, method: 'tools/call', params: { name: toolName, arguments: args, ...(options['ledger-host'] && { _meta: { 'org.trigger-protocol/operation': { authority: current.authority_id, receipt: current.id } } }) } })
+        : line;
+      child.stdin.write(forwarded + "\n");
+      if (activeReview) {
+        try { activeReview.finish(); } catch (error) {
+          logEvent('operator-recovery-required', { reason: error.message });
+        }
+      }
       return;
     }
 
@@ -243,6 +340,10 @@ export async function run(argv) {
     }
   });
 
-  child.stdout.on("data", chunk => process.stdout.write(chunk));
-  process.stdin.on("end", () => child.stdin.end());
+  child.stdin.on('error', error => {
+    logEvent('upstream-write-failed', { code: error.code });
+    process.exitCode = 1;
+  });
+  child.stdout.pipe(process.stdout, { end: false });
+  rl.once('close', () => child.stdin.end());
 }

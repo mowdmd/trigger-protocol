@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalJson } from '../protocol/canonical-json.mjs';
+import { EXECUTION_PROFILE } from '../protocol/execution-gate.mjs';
 import { readJson } from '../protocol/strict-json.mjs';
 import { validateRecord, checkValidity, timestamp } from '../protocol/validation.mjs';
 
@@ -13,10 +14,13 @@ function noLimits(value) { requireThat(value === undefined || Object.keys(value)
 
 // Local, operator-controlled snapshot. No authority is inferred from a signature.
 // Supports direct authority and one bounded delegation hop; no implicit graph traversal.
-export function checkTrust(receipt, path, keyId, now = Date.now()) {
+export function checkTrust(receipt, path, keyId, now = Date.now(), profile = NS) {
   const state = readJson(path); // Reload for every attempted execution.
   validateRecord(state, 'local-trust-state.schema.json');
   checkValidity(state, now, 'updated_at');
+  if (profile === EXECUTION_PROFILE) {
+    requireThat(now - timestamp(state.updated_at) <= 5 * 60 * 1000, 'trust snapshot is stale');
+  }
   requireThat(!state.revoked_receipt_ids.includes(receipt.id), 'revoked receipt');
   requireThat(!state.revoked_key_ids.includes(keyId), 'revoked signing key');
   function get(list, id, schema) {
@@ -32,7 +36,7 @@ export function checkTrust(receipt, path, keyId, now = Date.now()) {
   requireThat(receipt.proposal_hash === `sha256:${digest(proposal)}` && receipt.proposal_hash === decision.proposal_hash, 'proposal hash mismatch');
   requireThat(receipt.actor === decision.actor && receipt.authority_id === decision.authority_id, 'decision actor/authority mismatch');
   for (const field of ['action', 'resource', 'scope']) requireThat(equal(receipt[field], proposal[field]), `proposal ${field} mismatch`);
-  requireThat(equal(proposal.extensions?.[NS], receipt.extensions?.[NS]) && proposal.extensions?.[NS], 'proposal invocation binding mismatch');
+  requireThat(equal(proposal.extensions?.[profile], receipt.extensions?.[profile]) && proposal.extensions?.[profile], 'proposal invocation binding mismatch');
   checkValidity(decision, now);
   checkValidity(authority, now, 'valid_from', 'valid_until');
   const issued = timestamp(receipt.issued_at);
@@ -72,4 +76,5 @@ export function consumeReceipt(receipt, directory) {
       fsyncSync(parent); // Persist claim before forwarding; unsupported filesystems fail closed.
     }
   } finally { closeSync(parent); }
+  return true;
 }

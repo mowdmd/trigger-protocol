@@ -18,7 +18,13 @@ Existing MCP Server
 
 The proxy is deliberately not an MCP server replacement. It is a transport-preserving middleware layer.
 
-## Authorization semantics
+## Execution profile
+
+For new integrations, [execution profile v1](protocol/execution-profile.md)
+binds the signed approval to a configured resource and policy and requires a
+fresh trust snapshot and a durable replay claim. Use `--mode enforce`.
+
+## Legacy gate authorization semantics
 
 For `tools/call` in gate mode:
 

@@ -80,6 +80,9 @@ An executor MUST reject or block execution when these checks fail. Successful ex
 
 The reference MCP proxy is an invocation-level receipt gate. It verifies receipt structure, validity, and exact tool/argument binding, but does not by itself dereference `decision_id`, prove that the referenced Decision is `approve`, or establish actor authority/delegation legitimacy. Those checks remain deployment-side trust responsibilities and MUST occur before the consequential side effect.
 
+For an executable profile with a signed, target-bound and single-use
+authorization, see [Execution profile v1](protocol/execution-profile.md).
+
 ## 8. Receipt signatures
 
 The v0.3 signature profile defines detached Ed25519 signatures over the canonical receipt representation. Signature verification authenticates receipt integrity but does not establish authority, identity legitimacy, or Decision approval; executors MUST still validate those independently. A deployment MUST NOT treat possession of a valid receipt signature as sufficient authority unless its own trust policy independently establishes that relationship.

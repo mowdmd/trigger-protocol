@@ -1,0 +1,13 @@
+{
+  "invocation": {
+    "profile": "https://trigger-protocol.org/ns/execution/v1",
+    "action": "mcp.tools/call",
+    "resource": "urn:demo:v1",
+    "scope": "hello",
+    "input": {
+      "name": "東京",
+      "count": 3
+    }
+  },
+  "sha256": "571aaee88a4eafe6374863db65aaf15a7db7f68b2888471602b1bc06acde2d9d"
+}

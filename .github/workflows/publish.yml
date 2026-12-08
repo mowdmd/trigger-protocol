@@ -2,30 +2,76 @@ name: Publish trigger-mcp-proxy to npm
 
 on:
   push:
-    tags:
-      - "trigger-mcp-proxy-v*"
+    tags: ['trigger-mcp-proxy-v*']
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  conformance:
+    uses: ./.github/workflows/conformance.yml
+
+  package:
+    needs: conformance
     runs-on: ubuntu-latest
+    outputs:
+      dist-tag: ${{ steps.version.outputs.dist_tag }}
     steps:
       - uses: actions/checkout@v6
-
       - uses: actions/setup-node@v6
         with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
+          node-version: '24'
           package-manager-cache: false
 
-      - name: Verify package
+      - name: Match the release tag to the package version
+        id: version
         run: |
-          npm install --ignore-scripts
-          npm test
-          npm pack --dry-run
+          version=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF_NAME" = "trigger-mcp-proxy-v$version"
+          if [[ ${version%%+*} == *-* ]]; then
+            echo "dist_tag=next" >> "$GITHUB_OUTPUT"
+          else
+            echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Publish with npm trusted publishing
-        run: npm publish --access public
+      - name: Pack and test the consumer installation
+        run: |
+          npm ci --ignore-scripts
+          mkdir "$RUNNER_TEMP/release"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/release"
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          npm init -y
+          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/release/*.tgz
+          ./node_modules/.bin/trigger-mcp-proxy --help
+          cd node_modules/trigger-mcp-proxy
+          npm run demo
+          python3 conformance/test_operator_terminal.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/release/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-tarball
+          path: release
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Publish verified tarball with npm trusted publishing
+        env:
+          DIST_TAG: ${{ needs.package.outputs.dist-tag }}
+        run: npm publish release/*.tgz --access public --tag "$DIST_TAG" --ignore-scripts

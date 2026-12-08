@@ -2,7 +2,13 @@ name: Trigger Protocol Conformance
 
 on:
   push:
+    branches: ['**']
+    tags-ignore: ['trigger-mcp-proxy-v*']
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   conformance:
@@ -23,6 +29,9 @@ jobs:
       - name: Run independent signature vectors
         run: python conformance/test_signature_interop.py
 
+      - name: Verify shared ledger concurrency and recovery
+        run: python conformance/test_ledger.py
+
       - name: Run protocol conformance tests
         run: python conformance/test_conformance.py
 
@@ -32,6 +41,9 @@ jobs:
 
       - name: Install locked dependencies
         run: npm ci --ignore-scripts
+
+      - name: Exercise the human trigger on a private terminal
+        run: python conformance/test_operator_terminal.py
 
       - name: Run MCP proxy tests
         run: npm test
